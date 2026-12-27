@@ -634,9 +634,9 @@ function Controller:maybeSupportReminder()
         local ok, Support = pcall(require, "goodreadskosync.ui.support")
         if not (ok and Support and Support.show) then return end
         Widgets.confirm(
-            _("Enjoying Goodreads KO Sync? You can support its continued development."),
+            _("Enjoying Goodreads KO Sync? Development and maintenance have ongoing costs. Please consider supporting it with a donation if you can."),
             function() Support.show() end,
-            _("Support"), _("Not now"))
+            _("Donate"), _("Not now"))
     end)
 end
 

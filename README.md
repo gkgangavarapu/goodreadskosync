@@ -4,7 +4,7 @@ Sync your KOReader reading progress with Goodreads.
 
 ### Support the project
 
-If Goodreads KO Sync is useful to you, consider supporting its development — it helps with development, maintenance, bug fixes, and keeping the plugin working as Goodreads changes.
+Goodreads KO Sync takes time and money to develop and maintain, especially when things break or need updating. If it is useful to you, please consider supporting it with a donation — even a small amount helps keep it working as Goodreads changes.
 
 [![Buy Me a Coffee](https://cdn.buymeacoffee.com/buttons/v2/default-yellow.png)](https://buymeacoffee.com/gkgangavarapu)
 

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- **A softer, clearer support reminder.** The occasional support reminder and Support dialog now gently note that development and maintenance have ongoing costs, and ask users who find the plugin useful to consider a donation. This will ship with the next release.
+
 ## [2.0.11] - 2026-12-27
 
 - **Kindle sign-in works again.** Fixed the login flow so signing in with your email, password, and OTP (when requested) works on the Kindle itself.

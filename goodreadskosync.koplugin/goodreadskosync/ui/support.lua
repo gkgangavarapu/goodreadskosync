@@ -73,8 +73,8 @@ local Support = {}
 
 Support.URL = SupportQR.url
 
-local MESSAGE = _("If you find this plugin useful, you can support its continued development.")
-local HINT = _("Scan the QR code with your phone to support the project.")
+local MESSAGE = _("If you find Goodreads KO Sync useful, please consider supporting its continued development. Development and maintenance have ongoing costs, and even a small donation helps keep it working.")
+local HINT = _("Scan the QR code with your phone to donate.")
 
 local function plainText()
     return MESSAGE .. "\n\n" .. HINT .. "\n\n" .. Support.URL
