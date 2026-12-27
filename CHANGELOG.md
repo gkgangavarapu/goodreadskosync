@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.11] - 2026-12-27
+
+- **Kindle sign-in works again.** Fixed the login flow so signing in with your email, password, and OTP (when requested) works on the Kindle itself.
+
 ## [2.0.10] - 2026-12-27
 
 - **No more unexpected password-reset prompt.** Goodreads/Amazon sometimes says "Password reset required" before it will sign an account in; that OTP email is a password-reset flow ("Goodreads Password Assistance"), not a normal login code. The plugin now stops and says so clearly instead of walking you into setting a new password. Normal email OTP sign-in is still supported on the device.

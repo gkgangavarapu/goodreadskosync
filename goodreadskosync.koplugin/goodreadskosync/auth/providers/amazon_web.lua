@@ -248,6 +248,11 @@ local PASSWORD_RESET_MARKERS = {
     "please set a new password",
     "create new password",
 }
+local JS_CHECK_MARKERS = {
+    "javascript is disabled",
+    "requires javascript to function",
+    "verify that you're not a robot",
+}
 local BAD_CREDENTIALS_MARKERS = {
     "password is incorrect",
     "problem with your password",
@@ -269,6 +274,17 @@ local function page_markers(body)
         "intercept=" .. tostring(l:find("challenge", 1, true) ~= nil),
     }
     return table.concat(markers, " ")
+end
+
+-- Amazon's page script rewrites the sign-in form action from
+-- /ap/signin/<session-id> to /ap/signin before submit and sets metadata1=true.
+-- Posting to the old per-session URL makes Amazon return a JavaScript/CVF
+-- browser check; use the main sign-in endpoint like the browser does.
+local function normalize_signin_action(url)
+    if type(url) ~= "string" then return url end
+    local base = url:match("^(https?://[^/]+/ap/signin)/[%d%-]+")
+    if base then return base end
+    return url
 end
 
 function AmazonWeb:new(opts)
@@ -318,7 +334,8 @@ function AmazonWeb:start()
 
     local form = parse_form_with_password(resp.body)
     if form and form.action then
-        form.action = require("goodreadskosync.goodreads.http").absolute(self.base_url, form.action)
+        form.action = normalize_signin_action(
+            require("goodreadskosync.goodreads.http").absolute(self.base_url, form.action))
         Logging.trace("login/start: direct form host=", host_of(form.action))
         return { http = http, form = form }
     end
@@ -360,7 +377,8 @@ function AmazonWeb:start()
         Logging.trace("login/start: no credential form on form page")
         return nil, Constants.ERROR.INVALID_RESPONSE
     end
-    form.action = require("goodreadskosync.goodreads.http").absolute(form_resp.url, form.action)
+    form.action = normalize_signin_action(
+        require("goodreadskosync.goodreads.http").absolute(form_resp.url, form.action))
     Logging.trace("login/start: form action host=", host_of(form.action))
     return { http = http, form = form }
 end
@@ -391,6 +409,15 @@ function AmazonWeb:_interpret(ctx, resp)
         }
     end
 
+    if contains_any(body, JS_CHECK_MARKERS)
+        or (type(resp.url) == "string" and resp.url:find("/ap/cvf/request", 1, true)) then
+        Logging.trace("login/interpret: Amazon JavaScript browser check")
+        return {
+            ok = false,
+            error = Constants.ERROR.SIGNIN_BLOCKED,
+            stage = "javascript_check",
+        }
+    end
     if resp.error == Constants.ERROR.SIGNIN_BLOCKED then
         -- The landing page is frequently intercepted even when the credential
         -- POST already established a session. Validate against a normally
@@ -525,6 +552,7 @@ function AmazonWeb:submit(ctx, email, password)
     ctx.email = email
     local fields = {}
     for key, value in pairs(ctx.form.hidden or {}) do fields[key] = value end
+    if fields.metadata1 == nil then fields.metadata1 = "true" end
     fields[ctx.form.email_field or "email"] = email
     fields[ctx.form.password_field or "password"] = password
     -- "Keep me signed in" — request a long-lived session.

@@ -354,6 +354,23 @@ describe("auth.login", function()
         assert_equal("blocked", result.stage)
     end)
 
+    it("reports Amazon's JavaScript check as a browser check", function()
+        local JS_PAGE = [[<html><body><title>Authentication required</title>
+<p>JavaScript is disabled. In order to continue, we need to verify that you're not a robot. This requires JavaScript.</p>
+</body></html>]]
+        local transport = FakeHttp.scripted({
+            { status = 200, body = SIGN_IN },
+            { status = 200, body = AP_FORM },
+            { status = 200, body = JS_PAGE },
+        })
+        local result = Login.perform("me@example.com", "secret", {
+            transport = transport, attempts = 1,
+        })
+        assert_false(result.ok)
+        assert_equal(Constants.ERROR.SIGNIN_BLOCKED, result.error)
+        assert_equal("javascript_check", result.stage)
+    end)
+
     it("stops and reports when Goodreads forces a password reset", function()
         local transport, calls = FakeHttp.scripted({
             { status = 200, body = SIGN_IN },
@@ -392,7 +409,8 @@ describe("auth.login", function()
         assert_false(first.ok)
         assert_true(first.needs_otp)
         assert_equal("gkm2016@gmail.com", first.otp_sent_to)
-        assert_equal("https://www.goodreads.com/ap/signin/123-456", calls[4].url)
+        assert_equal("https://www.goodreads.com/ap/signin", calls[3].url)
+        assert_equal("https://www.goodreads.com/ap/signin", calls[4].url)
 
         local second = Login.submit_otp(first.ctx, "123456", { transport = transport })
         assert_true(second.ok)

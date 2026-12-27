@@ -983,7 +983,11 @@ function Goodreads:reportLoginFailure(result)
     if error == Constants.ERROR.PASSWORD_RESET_REQUIRED then
         Widgets.message(_("Goodreads requires this account to reset its password before signing in. Your current password can't be used until it is reset on goodreads.com."), 12)
     elseif error == Constants.ERROR.SIGNIN_BLOCKED then
-        Widgets.message(_("Login failed: Goodreads is asking for a check that can't be completed here. Please try again later, or on another network."), 10)
+        if stage == "javascript_check" then
+            Widgets.message(_("Amazon is showing a JavaScript browser check that KOReader can't complete. Try again later."), 10)
+        else
+            Widgets.message(_("Login failed: Goodreads is asking for a check that can't be completed here. Please try again later, or on another network."), 10)
+        end
     elseif error == Constants.ERROR.INVALID_CREDENTIALS then
         Widgets.message(_("Login failed: check your email and password."), 8)
     elseif error == Constants.ERROR.NETWORK_ERROR then
