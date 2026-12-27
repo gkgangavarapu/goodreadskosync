@@ -957,6 +957,19 @@ function Goodreads:showChallenge(result)
 
     local Http = require("goodreadskosync.goodreads.http")
     local http = ctx.http
+    if type(http) == "table" and type(http.get) ~= "function" then
+        local saved = http
+        http = Http:new{
+            cookies = saved.cookies or "",
+            csrf_token = saved.csrf_token,
+            user_id = saved.user_id,
+            base_url = saved.base_url,
+            timeout = saved.timeout,
+            max_hops = saved.max_hops,
+        }
+        http.csrf_at = saved.csrf_at
+        ctx.http = http
+    end
     -- Resolve relative image URLs against the page the challenge came from,
     -- not the provider base.
     local base = ctx.challenge_url or http.base_url

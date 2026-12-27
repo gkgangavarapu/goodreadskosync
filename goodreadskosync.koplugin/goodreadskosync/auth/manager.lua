@@ -9,6 +9,7 @@ to a concrete login mechanism, so the mechanism can be replaced later.
 --]]
 
 local Constants = require("goodreadskosync.constants")
+local CryptoUtil = require("goodreadskosync.crypto_util")
 local Logging = require("goodreadskosync.logging")
 local Session = require("goodreadskosync.auth.session")
 
@@ -219,9 +220,96 @@ function Manager.get_last_login()
     return account_store():get("last_login")
 end
 
+-- Login runs in a forked subprocess, so the pending context must survive
+-- between the initial login and the later OTP/new-password/challenge submits
+-- (each is a separate child process). Store a serializable copy in settings,
+-- and rebuild the http object on load.
+local function pack_ctx(ctx)
+    if type(ctx) ~= "table" then return nil end
+    local out = {}
+    for key, value in pairs(ctx) do
+        if key ~= "http" and key ~= "last_body" then out[key] = value end
+    end
+    local http = ctx.http or {}
+    out.http = {
+        cookies = http.cookies,
+        csrf_token = http.csrf_token,
+        csrf_at = http.csrf_at,
+        user_id = http.user_id,
+        base_url = http.base_url,
+        timeout = http.timeout,
+        max_hops = http.max_hops,
+    }
+    return out
+end
+
+local function load_pending(opts)
+    local stored = account_store():get("pending_login")
+    if type(stored) ~= "table" then return nil end
+    local Http = require("goodreadskosync.goodreads.http")
+    local h = stored.http or {}
+    local cookies = h.cookies or ""
+    if h.cookies_encrypted then
+        cookies = CryptoUtil.unprotect(cookies, true)
+    end
+    local http = Http:new{
+        cookies = cookies,
+        csrf_token = h.csrf_token,
+        user_id = h.user_id,
+        base_url = h.base_url,
+        timeout = h.timeout,
+        max_hops = h.max_hops,
+        transport = opts and opts.transport or nil,
+    }
+    http.csrf_at = h.csrf_at
+    local ctx = {}
+    for key, value in pairs(stored) do
+        if key ~= "http" then ctx[key] = value end
+    end
+    ctx.http = http
+    return ctx
+end
+
+local function save_pending(ctx)
+    local store = account_store()
+    if ctx then
+        local packed = pack_ctx(ctx)
+        if packed and packed.http then
+            local blob, encrypted = CryptoUtil.protect(packed.http.cookies or "")
+            packed.http.cookies = blob
+            packed.http.cookies_encrypted = encrypted and true or false
+        end
+        store:set("pending_login", packed)
+    else
+        store:delete("pending_login")
+    end
+    store:flush()
+end
+
+local function still_pending(result)
+    return result.needs_otp or result.needs_new_password or result.needs_challenge
+end
+
+local function finish_login_step(result, pending)
+    record_login_result(result)
+    if result.ok then
+        save_pending(nil)
+        Session.save(result.session)
+        return true, result.account, { email = pending and pending.email }
+    end
+    if still_pending(result) then
+        save_pending(result.ctx)
+        result.ctx = pack_ctx(result.ctx)
+    else
+        save_pending(nil)
+    end
+    return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
+end
+
 -- Interactive login. `email` and `password` are supplied by the UI and are
 -- never persisted by this module.
 function Manager.login(email, password, opts)
+    save_pending(nil)
     local Login = require("goodreadskosync.auth.login")
     local result = Login.perform(email, password, opts)
     record_login_result(result)
@@ -232,73 +320,47 @@ function Manager.login(email, password, opts)
     end
     Logging.trace("auth: login failed stage=", tostring(result.stage),
         "error=", tostring(result.error))
-    if result.needs_otp or result.needs_new_password or result.needs_challenge then
-        Manager._pending_login = result.ctx
+    if still_pending(result) then
+        save_pending(result.ctx)
     end
+    -- Strip the http object (with its transport function) before the result
+    -- crosses the subprocess boundary; the UI only needs flags for the prompt.
+    result.ctx = pack_ctx(result.ctx)
     return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
-end
-
-local function still_pending(result)
-    return result.needs_otp or result.needs_new_password or result.needs_challenge
 end
 
 function Manager.submit_otp(otp, opts)
-    if not Manager._pending_login then
+    local pending = load_pending(opts)
+    if not pending then
         return false, Constants.ERROR.AUTH_REQUIRED
     end
     local Login = require("goodreadskosync.auth.login")
-    local result = Login.submit_otp(Manager._pending_login, otp, opts)
-    record_login_result(result)
-    if result.ok then
-        Manager._pending_login = nil
-        Session.save(result.session)
-        return true, result.account
-    end
-    if not still_pending(result) then
-        Manager._pending_login = nil
-    end
-    return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
+    local result = Login.submit_otp(pending, otp, opts)
+    return finish_login_step(result, pending)
 end
 
 function Manager.submit_new_password(password, opts)
-    if not Manager._pending_login then
+    local pending = load_pending(opts)
+    if not pending then
         return false, Constants.ERROR.AUTH_REQUIRED
     end
-    local pending = Manager._pending_login
     local Login = require("goodreadskosync.auth.login")
     local result = Login.submit_new_password(pending, password, opts)
-    record_login_result(result)
-    if result.ok then
-        Manager._pending_login = nil
-        Session.save(result.session)
-        return true, result.account, { email = pending.email }
-    end
-    if not still_pending(result) then
-        Manager._pending_login = nil
-    end
-    return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
+    return finish_login_step(result, pending)
 end
 
 function Manager.submit_challenge(answer, opts)
-    if not Manager._pending_login then
+    local pending = load_pending(opts)
+    if not pending then
         return false, Constants.ERROR.AUTH_REQUIRED
     end
     local Login = require("goodreadskosync.auth.login")
-    local result = Login.submit_challenge(Manager._pending_login, answer, opts)
-    record_login_result(result)
-    if result.ok then
-        Manager._pending_login = nil
-        Session.save(result.session)
-        return true, result.account
-    end
-    if not still_pending(result) then
-        Manager._pending_login = nil
-    end
-    return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
+    local result = Login.submit_challenge(pending, answer, opts)
+    return finish_login_step(result, pending)
 end
 
 function Manager.logout()
-    Manager._pending_login = nil
+    save_pending(nil)
     Session.clear()
     return true
 end

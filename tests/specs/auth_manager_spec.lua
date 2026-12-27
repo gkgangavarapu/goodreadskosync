@@ -119,4 +119,50 @@ describe("auth.manager session", function()
         assert_equal("999", account.id)
         assert_true(Manager.is_authenticated())
     end)
+
+    it("keeps the OTP login context across subprocess-style calls", function()
+        Storage.reset()
+        local OTP_START = [[<html><body><form method="post" action="">
+<h2>Verify it's you</h2><p>We will email you a One Time Password (OTP).</p>
+<input type="submit"><span>Send OTP</span></form></body></html>]]
+        local OTP_PAGE = [[<html><body><p>Verification required</p>
+<p>One Time Password (OTP) sent to me@example.com. Please enter it below.</p>
+<form method="post" action="verify"><input type="hidden" name="token" value="T"/>
+<input type="text" name="code"/><input type="submit"/></form></body></html>]]
+        local transport = FakeHttp.scripted({
+            { status = 200, body = SIGN_IN_LINK },
+            { status = 200, body = AP_FORM },
+            { status = 200, body = OTP_START },
+            { status = 302, headers = {
+                location = "https://www.goodreads.com/ap/otp?x=1",
+            } },
+            { status = 200, body = OTP_PAGE },
+            { status = 302, headers = {
+                location = "https://www.goodreads.com/",
+                ["set-cookie"] = "_session_id2=abc; at-main=1",
+            } },
+            { status = 200, body = HOME },
+            { status = 200, body = HOME },
+        })
+        local ok, err, first = Manager.login("me@example.com", "secret", {
+            transport = transport, attempts = 1,
+        })
+        assert_false(ok)
+        assert_equal(Constants.ERROR.AUTH_REQUIRED, err)
+        assert_true(first.needs_otp)
+        assert_equal("me@example.com", first.otp_sent_to)
+        -- The returned context must be serializable across the subprocess pipe.
+        assert_true(type(first.ctx) == "table")
+        assert_true(type(first.ctx.http) == "table")
+        assert_nil(first.ctx.http.get)
+        assert_nil(first.ctx.last_body)
+
+        local ok2, account = Manager.submit_otp("123456", { transport = transport })
+        assert_true(ok2)
+        assert_equal("999", account.id)
+        assert_true(Manager.is_authenticated())
+        -- Pending context is cleared after success.
+        local ok3 = Manager.submit_otp("123456", { transport = transport })
+        assert_false(ok3)
+    end)
 end)

@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.9] - 2026-12-27
+
+- **The OTP prompt now appears on the device.** Fixed the login hand-off so after Goodreads sends the email One Time Password (OTP), the plugin shows the prompt to enter it (and the email address to check) and can finish signing in on the device.
+
 ## [2.0.8] - 2026-12-27
 
 - **Sign in with the email One Time Password (OTP) on the device.** When Goodreads now asks for an email OTP during login, the plugin requests it automatically, shows which email address to check on screen, lets you enter the code on the device, and finishes signing in. If Goodreads also asks you to set a new password first, the plugin walks through that on the device too.

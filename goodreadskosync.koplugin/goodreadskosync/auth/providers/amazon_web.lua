@@ -440,14 +440,18 @@ function AmazonWeb:_interpret(ctx, resp)
         Logging.trace("login/interpret: Send OTP landing page; requesting OTP")
         return self:_begin_email_otp(ctx, resp)
     end
-    if parse_new_password_form(body) then
+    local password_form = parse_new_password_form(body)
+    if password_form then
         Logging.trace("login/interpret: new password required")
         ctx.password_page_url = resp.url or ctx.password_page_url
+        ctx.password_form = password_form
         return { ok = false, needs_new_password = true, ctx = ctx, stage = "new_password" }
     end
-    if contains_any(body, OTP_MARKERS) or parse_otp_form(body) then
+    local otp_form = parse_otp_form(body)
+    if contains_any(body, OTP_MARKERS) or otp_form then
         Logging.trace("login/interpret: OTP/MFA required")
         ctx.otp_page_url = resp.url or ctx.otp_page_url
+        ctx.otp_form = otp_form
         local sent_to = body:match("sent%s+to%s+([%w%._%+%-]+@[%w%._%+%-]*[%w%-])")
         if sent_to then ctx.otp_sent_to = sent_to end
         return {
@@ -582,12 +586,16 @@ function AmazonWeb:_begin_email_otp(ctx, resp)
     if contains_any(body_after, CHALLENGE_MARKERS) then
         return { ok = false, error = Constants.ERROR.SIGNIN_BLOCKED, stage = "challenge" }
     end
-    if parse_new_password_form(body_after) then
+    local password_form = parse_new_password_form(body_after)
+    if password_form then
         ctx.password_page_url = otp_resp.url or ctx.password_page_url
+        ctx.password_form = password_form
         return { ok = false, needs_new_password = true, ctx = ctx, stage = "new_password" }
     end
-    if contains_any(body_after, OTP_MARKERS) or parse_otp_form(body_after) then
+    local otp_form = parse_otp_form(body_after)
+    if contains_any(body_after, OTP_MARKERS) or otp_form then
         ctx.otp_page_url = otp_resp.url or ctx.otp_page_url
+        ctx.otp_form = otp_form
         local sent_to = body_after:match("sent%s+to%s+([%w%._%+%-]+@[%w%._%+%-]*[%w%-])")
         if sent_to then ctx.otp_sent_to = sent_to end
         return {
@@ -602,7 +610,7 @@ function AmazonWeb:submit_otp(ctx, otp)
     if not ctx then
         return { ok = false, error = Constants.ERROR.AUTH_REQUIRED, stage = "otp" }
     end
-    local otp_form = parse_otp_form(ctx.last_body)
+    local otp_form = ctx.otp_form or parse_otp_form(ctx.last_body)
     if not otp_form or not otp_form.action then
         return { ok = false, error = Constants.ERROR.INVALID_RESPONSE, stage = "otp" }
     end
@@ -625,7 +633,7 @@ function AmazonWeb:submit_new_password(ctx, new_password)
     if type(new_password) ~= "string" or new_password == "" then
         return { ok = false, error = Constants.ERROR.INVALID_REQUEST, stage = "new_password" }
     end
-    local form = parse_new_password_form(ctx.last_body)
+    local form = ctx.password_form or parse_new_password_form(ctx.last_body)
     if not form then
         return { ok = false, error = Constants.ERROR.INVALID_RESPONSE, stage = "new_password" }
     end
