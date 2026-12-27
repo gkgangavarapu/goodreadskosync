@@ -800,8 +800,7 @@ function Goodreads:_performLogin(email, password)
             if completed == false then return end
 
             -- Success, or a challenge the user must handle: stop retrying.
-            if ok or (result and (result.needs_challenge or result.needs_otp
-                or result.needs_new_password)) then
+            if ok or (result and (result.needs_challenge or result.needs_otp)) then
                 finish(ok, account, result)
                 return
             end
@@ -849,22 +848,6 @@ function Goodreads:submitChallenge(answer)
     end)
 end
 
--- Submit the new password after Amazon's password-reset OTP step.
-function Goodreads:submitNewPassword(password)
-    self:runWhenOnline(function()
-        self:runAsync(function()
-            local completed, ok, account, result = self:runInBackground(
-                _("Setting new password…"),
-                function() return Auth.submit_new_password(password) end)
-            if completed == false then return end
-            if ok and self:getSetting("remember_password") and result and result.email then
-                Credentials.save(result.email, password)
-            end
-            self:handleLoginResult(ok, account, result)
-        end)
-    end)
-end
-
 function Goodreads:promptOtp(sent_to)
     local InputDialog = require("ui/widget/inputdialog")
     local title = _("Enter the verification code")
@@ -893,42 +876,6 @@ function Goodreads:promptOtp(sent_to)
     dialog:onShowKeyboard()
 end
 
-function Goodreads:promptNewPassword()
-    local MultiInputDialog = require("ui/widget/multiinputdialog")
-    local dialog
-    dialog = MultiInputDialog:new{
-        title = _("Set a new Goodreads password"),
-        fields = {
-            { text = "", hint = _("New password (not used elsewhere)"), text_type = "password" },
-            { text = "", hint = _("Confirm new password"), text_type = "password" },
-        },
-        buttons = { {
-            {
-                text = _("Cancel"),
-                callback = function() UIManager:close(dialog) end,
-            },
-            {
-                text = _("Continue"),
-                callback = function()
-                    local fields = dialog:getFields()
-                    UIManager:close(dialog)
-                    if not fields[1] or fields[1] == "" then
-                        Widgets.message(_("Enter a new password."))
-                        return
-                    end
-                    if fields[1] ~= fields[2] then
-                        Widgets.message(_("The passwords do not match."))
-                        return
-                    end
-                    self:submitNewPassword(fields[1])
-                end,
-            },
-        } },
-    }
-    UIManager:show(dialog)
-    dialog:onShowKeyboard()
-end
-
 function Goodreads:handleLoginResult(ok, account, result)
     if ok then
         Widgets.message(string.format(_("Login successful — signed in as %s."),
@@ -937,8 +884,6 @@ function Goodreads:handleLoginResult(ok, account, result)
     end
     if result and result.needs_challenge then
         self:showChallenge(result)
-    elseif result and result.needs_new_password then
-        self:promptNewPassword()
     elseif result and result.needs_otp then
         self:promptOtp(result and result.otp_sent_to)
     else
@@ -1035,7 +980,9 @@ function Goodreads:reportLoginFailure(result)
     local error = result and result.error
     local stage = result and result.stage
     Logging.warn("login failed: stage=", tostring(stage), "error=", tostring(error))
-    if error == Constants.ERROR.SIGNIN_BLOCKED then
+    if error == Constants.ERROR.PASSWORD_RESET_REQUIRED then
+        Widgets.message(_("Goodreads requires this account to reset its password before signing in. Your current password can't be used until it is reset on goodreads.com."), 12)
+    elseif error == Constants.ERROR.SIGNIN_BLOCKED then
         Widgets.message(_("Login failed: Goodreads is asking for a check that can't be completed here. Please try again later, or on another network."), 10)
     elseif error == Constants.ERROR.INVALID_CREDENTIALS then
         Widgets.message(_("Login failed: check your email and password."), 8)

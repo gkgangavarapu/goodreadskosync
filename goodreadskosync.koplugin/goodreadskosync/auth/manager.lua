@@ -287,7 +287,7 @@ local function save_pending(ctx)
 end
 
 local function still_pending(result)
-    return result.needs_otp or result.needs_new_password or result.needs_challenge
+    return result.needs_otp or result.needs_challenge
 end
 
 local function finish_login_step(result, pending)
@@ -336,16 +336,6 @@ function Manager.submit_otp(otp, opts)
     end
     local Login = require("goodreadskosync.auth.login")
     local result = Login.submit_otp(pending, otp, opts)
-    return finish_login_step(result, pending)
-end
-
-function Manager.submit_new_password(password, opts)
-    local pending = load_pending(opts)
-    if not pending then
-        return false, Constants.ERROR.AUTH_REQUIRED
-    end
-    local Login = require("goodreadskosync.auth.login")
-    local result = Login.submit_new_password(pending, password, opts)
     return finish_login_step(result, pending)
 end
 

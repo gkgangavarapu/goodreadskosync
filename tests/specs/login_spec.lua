@@ -42,7 +42,14 @@ We'll email you a One Time Password (OTP) to authenticate this change.</p>
 <input type="submit"><span>Send OTP</span>
 </form></body></html>]]
 
-local RESET_OTP_PAGE = [[<html><body>
+local OTP_START = [[<html><body>
+<form method="post" action="">
+<h2>Verify it's you</h2>
+<p>We will email you a One Time Password (OTP).</p>
+<input type="submit"><span>Send OTP</span>
+</form></body></html>]]
+
+local OTP_PAGE = [[<html><body>
 <p>Verification required</p>
 <p>One Time Password (OTP) sent to gkm2016@gmail.com. Please enter it below.</p>
 <form method="post" action="verify">
@@ -50,14 +57,6 @@ local RESET_OTP_PAGE = [[<html><body>
 <input type="hidden" name="action" value="code"/>
 <input type="hidden" name="verifyToken" value="s|abc"/>
 <input type="text" name="code" id="cvf-input-code"/>
-<input type="submit"/>
-</form></body></html>]]
-
-local NEW_PASSWORD_PAGE = [[<html><body>
-<form method="post" action="finish">
-<input type="hidden" name="anti-csrftoken-a2z" value="PWTOK"/>
-<input type="password" name="newPassword"/>
-<input type="password" name="confirmPassword"/>
 <input type="submit"/>
 </form></body></html>]]
 
@@ -91,15 +90,10 @@ describe("auth provider parsing", function()
         assert_equal("https://www.goodreads.com/ap/signin/123-456", challenge.action)
     end)
 
-    it("parses the password-reset and new-password forms", function()
+    it("parses OTP start form and resolves relative actions", function()
         local start = AmazonWeb._parse_otp_start_form(PASSWORD_RESET_START)
         assert_not_nil(start)
         assert_equal("", start.action)
-        local pw = AmazonWeb._parse_new_password_form(NEW_PASSWORD_PAGE)
-        assert_not_nil(pw)
-        assert_equal(2, #pw.password_fields)
-        assert_equal("newPassword", pw.password_fields[1])
-        assert_equal("confirmPassword", pw.password_fields[2])
         assert_equal(
             "https://www.goodreads.com/ap/forgotpassword/verify",
             AmazonWeb._resolve_url(
@@ -360,16 +354,31 @@ describe("auth.login", function()
         assert_equal("blocked", result.stage)
     end)
 
-    it("walks through password reset OTP and new password on device", function()
+    it("stops and reports when Goodreads forces a password reset", function()
         local transport, calls = FakeHttp.scripted({
             { status = 200, body = SIGN_IN },
             { status = 200, body = AP_FORM },
             { status = 200, body = PASSWORD_RESET_START },
+        })
+        local result = Login.perform("me@example.com", "oldpass", {
+            transport = transport, attempts = 1,
+        })
+        assert_false(result.ok)
+        assert_equal(Constants.ERROR.PASSWORD_RESET_REQUIRED, result.error)
+        assert_equal("password_reset", result.stage)
+        assert_nil(result.needs_otp)
+        assert_equal(3, #calls) -- no Send OTP request is made
+    end)
+
+    it("completes a normal email OTP login on device", function()
+        local transport, calls = FakeHttp.scripted({
+            { status = 200, body = SIGN_IN },
+            { status = 200, body = AP_FORM },
+            { status = 200, body = OTP_START },
             { status = 302, headers = {
-                location = "https://www.goodreads.com/ap/forgotpassword/reverification?x=1",
+                location = "https://www.goodreads.com/ap/otp?x=1",
             } },
-            { status = 200, body = RESET_OTP_PAGE },
-            { status = 200, body = NEW_PASSWORD_PAGE },
+            { status = 200, body = OTP_PAGE },
             { status = 302, headers = {
                 location = "https://www.goodreads.com/",
                 ["set-cookie"] = "_session_id2=fresh; at-main=1",
@@ -383,21 +392,13 @@ describe("auth.login", function()
         assert_false(first.ok)
         assert_true(first.needs_otp)
         assert_equal("gkm2016@gmail.com", first.otp_sent_to)
-        -- The Send OTP request posted to the reset landing page URL.
         assert_equal("https://www.goodreads.com/ap/signin/123-456", calls[4].url)
 
         local second = Login.submit_otp(first.ctx, "123456", { transport = transport })
-        assert_false(second.ok)
-        assert_true(second.needs_new_password)
-        assert_equal("https://www.goodreads.com/ap/forgotpassword/verify", calls[6].url)
+        assert_true(second.ok)
+        assert_equal("999", second.account.id)
+        assert_equal("https://www.goodreads.com/ap/verify", calls[6].url)
         assert_true(calls[6].body:find("code=123456", 1, true) ~= nil)
         assert_true(calls[6].body:find("verifyToken=s%7Cabc", 1, true) ~= nil)
-
-        local third = Login.submit_new_password(second.ctx, "NewPass!234", { transport = transport })
-        assert_true(third.ok)
-        assert_equal("999", third.account.id)
-        assert_equal("https://www.goodreads.com/ap/forgotpassword/finish", calls[7].url)
-        assert_true(calls[7].body:find("newPassword=NewPass%21234", 1, true) ~= nil)
-        assert_true(calls[7].body:find("confirmPassword=NewPass%21234", 1, true) ~= nil)
     end)
 end)

@@ -106,35 +106,6 @@ local function parse_otp_start_form(html)
     return nil
 end
 
--- A password-creation form (password inputs, no email input; the normal
--- sign-in form has both and is handled separately).
-local function parse_new_password_form(html)
-    if type(html) ~= "string" then return nil end
-    for attrs, inner in html:gmatch("<form([^>]*)>(.-)</form>") do
-        local has_email = inner:find('type="email"', 1, true)
-            or inner:find("type='email'", 1, true)
-            or inner:find('name="email"', 1, true)
-            or inner:find("name='email'", 1, true)
-        if not has_email and (inner:find('type="password"', 1, true)
-            or inner:find("type='password'", 1, true)) then
-            local fields = {}
-            for tag in inner:gmatch("<input[^>]*>") do
-                local is_password = tag:find('type="password"', 1, true)
-                    or tag:find("type='password'", 1, true)
-                if is_password then
-                    local name = tag:match('name="([^"]*)"') or tag:match("name='([^']*)'")
-                    if name then fields[#fields + 1] = name end
-                end
-            end
-            if #fields > 0 then
-                local action = attrs:match('action="([^"]*)"') or attrs:match("action='([^']*)'")
-                return { action = action, hidden = parse_hidden_inputs(inner), password_fields = fields }
-            end
-        end
-    end
-    return nil
-end
-
 -- Resolve an action relative to the page that contained it (preserving the
 -- page's directory, unlike Http.absolute which treats the base as the root).
 local function resolve_url(page_url, action)
@@ -271,6 +242,11 @@ local CHALLENGE_MARKERS = {
 local OTP_MARKERS = {
     "auth-mfa", "otpcode", "verification code", "two-step verification",
     "enter otp", "one time password", "enter security code", "verification required",
+}
+local PASSWORD_RESET_MARKERS = {
+    "password reset required",
+    "please set a new password",
+    "create new password",
 }
 local BAD_CREDENTIALS_MARKERS = {
     "password is incorrect",
@@ -436,16 +412,22 @@ function AmazonWeb:_interpret(ctx, resp)
             page_markers(body))
         return { ok = false, error = Constants.ERROR.SIGNIN_BLOCKED, stage = "challenge" }
     end
+    -- Amazon sometimes refuses to sign in and forces a password reset (OTP
+    -- mail subject "Goodreads Password Assistance", then /ap/forgotpassword).
+    -- That is not a login OTP: stop and tell the user plainly instead of
+    -- walking them through a password change.
+    if contains_any(body, PASSWORD_RESET_MARKERS)
+        or (type(resp.url) == "string" and resp.url:find("/ap/forgotpassword", 1, true)) then
+        Logging.trace("login/interpret: Goodreads requires a password reset")
+        return {
+            ok = false,
+            error = Constants.ERROR.PASSWORD_RESET_REQUIRED,
+            stage = "password_reset",
+        }
+    end
     if parse_otp_start_form(body) then
         Logging.trace("login/interpret: Send OTP landing page; requesting OTP")
         return self:_begin_email_otp(ctx, resp)
-    end
-    local password_form = parse_new_password_form(body)
-    if password_form then
-        Logging.trace("login/interpret: new password required")
-        ctx.password_page_url = resp.url or ctx.password_page_url
-        ctx.password_form = password_form
-        return { ok = false, needs_new_password = true, ctx = ctx, stage = "new_password" }
     end
     local otp_form = parse_otp_form(body)
     if contains_any(body, OTP_MARKERS) or otp_form then
@@ -586,11 +568,14 @@ function AmazonWeb:_begin_email_otp(ctx, resp)
     if contains_any(body_after, CHALLENGE_MARKERS) then
         return { ok = false, error = Constants.ERROR.SIGNIN_BLOCKED, stage = "challenge" }
     end
-    local password_form = parse_new_password_form(body_after)
-    if password_form then
-        ctx.password_page_url = otp_resp.url or ctx.password_page_url
-        ctx.password_form = password_form
-        return { ok = false, needs_new_password = true, ctx = ctx, stage = "new_password" }
+    if contains_any(body_after, PASSWORD_RESET_MARKERS)
+        or (type(otp_resp.url) == "string"
+            and otp_resp.url:find("/ap/forgotpassword", 1, true)) then
+        return {
+            ok = false,
+            error = Constants.ERROR.PASSWORD_RESET_REQUIRED,
+            stage = "password_reset",
+        }
     end
     local otp_form = parse_otp_form(body_after)
     if contains_any(body_after, OTP_MARKERS) or otp_form then
@@ -626,29 +611,6 @@ function AmazonWeb:submit_otp(ctx, otp)
     return self:_interpret(ctx, resp)
 end
 
-function AmazonWeb:submit_new_password(ctx, new_password)
-    if not ctx then
-        return { ok = false, error = Constants.ERROR.AUTH_REQUIRED, stage = "new_password" }
-    end
-    if type(new_password) ~= "string" or new_password == "" then
-        return { ok = false, error = Constants.ERROR.INVALID_REQUEST, stage = "new_password" }
-    end
-    local form = ctx.password_form or parse_new_password_form(ctx.last_body)
-    if not form then
-        return { ok = false, error = Constants.ERROR.INVALID_RESPONSE, stage = "new_password" }
-    end
-    local fields = {}
-    for key, value in pairs(form.hidden or {}) do fields[key] = value end
-    for _, name in ipairs(form.password_fields or {}) do fields[name] = new_password end
-
-    local action = resolve_url(ctx.page_url or ctx.password_page_url or ctx.http.base_url, form.action)
-    local resp = ctx.http:post_form(action, fields, {
-        follow = true,
-        detect_auth = false,
-    })
-    return self:_interpret(ctx, resp)
-end
-
 function AmazonWeb:submit_challenge(ctx, answer)
     if not ctx or not ctx.challenge then
         return { ok = false, error = Constants.ERROR.INVALID_RESPONSE, stage = "challenge" }
@@ -676,7 +638,6 @@ AmazonWeb._parse_hidden_inputs = parse_hidden_inputs
 AmazonWeb._parse_form_with_password = parse_form_with_password
 AmazonWeb._parse_otp_form = parse_otp_form
 AmazonWeb._parse_otp_start_form = parse_otp_start_form
-AmazonWeb._parse_new_password_form = parse_new_password_form
 AmazonWeb._resolve_url = resolve_url
 AmazonWeb._parse_challenge = parse_challenge
 AmazonWeb._sign_in_link = sign_in_link

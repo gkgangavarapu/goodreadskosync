@@ -4,6 +4,10 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.10] - 2026-12-27
+
+- **No more unexpected password-reset prompt.** Goodreads/Amazon sometimes says "Password reset required" before it will sign an account in; that OTP email is a password-reset flow ("Goodreads Password Assistance"), not a normal login code. The plugin now stops and says so clearly instead of walking you into setting a new password. Normal email OTP sign-in is still supported on the device.
+
 ## [2.0.9] - 2026-12-27
 
 - **The OTP prompt now appears on the device.** Fixed the login hand-off so after Goodreads sends the email One Time Password (OTP), the plugin shows the prompt to enter it (and the email address to check) and can finish signing in on the device.

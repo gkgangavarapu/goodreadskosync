@@ -8,7 +8,7 @@ the resolver and sync engine remain usable from unit tests without KOReader.
 --]]
 
 local Constants = {
-    VERSION = "2.0.9",
+    VERSION = "2.0.10",
 
     -- Update channel. "stable" follows published (non-prerelease) releases;
     -- "dev" follows dev-branch releases (incl. prereleases). The release
@@ -40,6 +40,7 @@ local Constants = {
     ERROR = {
         NETWORK_ERROR = "NETWORK_ERROR",
         AUTH_REQUIRED = "AUTH_REQUIRED",
+        PASSWORD_RESET_REQUIRED = "PASSWORD_RESET_REQUIRED",
         INVALID_CREDENTIALS = "INVALID_CREDENTIALS",
         SIGNIN_BLOCKED = "SIGNIN_BLOCKED",
         RATE_LIMITED = "RATE_LIMITED",
