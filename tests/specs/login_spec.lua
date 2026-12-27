@@ -276,4 +276,44 @@ describe("auth.login", function()
         assert_true(result.ok)
         assert_equal("999", result.account.id)
     end)
+
+    it("finalizes via the homepage when /review/list is WAF-challenged", function()
+        local transport = FakeHttp.scripted({
+            { status = 200, body = SIGN_IN },
+            { status = 200, body = AP_FORM },
+            { status = 302, headers = {
+                location = "https://www.goodreads.com/",
+                ["set-cookie"] = "_session_id2=abc; at-main=1",
+            } },
+            { status = 200, body = HOME },
+            { status = 202 },
+            { status = 200, body = HOME },
+        })
+        local result = Login.perform("me@example.com", "secret", {
+            transport = transport, attempts = 1,
+        })
+        assert_true(result.ok)
+        assert_equal("999", result.account.id)
+        assert_equal("CSRF", result.session.csrf_token)
+    end)
+
+    it("reports a WAF block when every verification page is challenged", function()
+        local transport = FakeHttp.scripted({
+            { status = 200, body = SIGN_IN },
+            { status = 200, body = AP_FORM },
+            { status = 302, headers = {
+                location = "https://www.goodreads.com/",
+                ["set-cookie"] = "_session_id2=abc; at-main=1",
+            } },
+            { status = 200, body = HOME },
+            { status = 202 },
+            { status = 202 },
+        })
+        local result = Login.perform("me@example.com", "secret", {
+            transport = transport, attempts = 1,
+        })
+        assert_false(result.ok)
+        assert_equal(Constants.ERROR.SIGNIN_BLOCKED, result.error)
+        assert_equal("blocked", result.stage)
+    end)
 end)

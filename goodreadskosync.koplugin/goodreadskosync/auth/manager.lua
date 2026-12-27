@@ -139,6 +139,12 @@ end
 
 -- Verify the stored session against Goodreads and refresh CSRF/user id.
 -- Returns ok, error.
+-- /review/list is the direct check, but Goodreads WAF-challenges it (202) on
+-- some networks while the classic homepage still serves the same signed-in
+-- markers. Fall back to the homepage, and never discard a valid session just
+-- because a page was challenged.
+local SESSION_CHECK_PAGES = { "/review/list", "/" }
+
 function Manager.validate_session(opts)
     opts = opts or {}
     local session = Session.load()
@@ -146,32 +152,39 @@ function Manager.validate_session(opts)
         return false, Constants.ERROR.AUTH_REQUIRED
     end
 
+    local Http = require("goodreadskosync.goodreads.http")
     local http = Session.to_http(session, opts)
-    local resp = http:get(http.base_url .. "/review/list", { follow = true, detect_auth = true })
-
-    if resp.error == Constants.ERROR.SIGNIN_BLOCKED then
-        Session.mark_blocked(session, Constants.ERROR.SIGNIN_BLOCKED)
-        Session.save(session)
-        return false, Constants.ERROR.SIGNIN_BLOCKED
+    local last_err
+    for _, path in ipairs(SESSION_CHECK_PAGES) do
+        local resp = http:get(http.base_url .. path, { follow = true, detect_auth = false })
+        if resp.error == Constants.ERROR.SIGNIN_BLOCKED then
+            last_err = Constants.ERROR.SIGNIN_BLOCKED
+        elseif resp.error then
+            -- Network/server error: do NOT discard the session.
+            return false, resp.error
+        else
+            local body = resp.body or ""
+            local user_id = parse_user_id(body)
+            local csrf = parse_csrf(body)
+            if not user_id and (Http._looks_like_sign_in(resp.url, body)
+                or body:find("/user/sign_in", 1, true)
+                or body:find("/ap/signin", 1, true)) then
+                Session.mark_expired(session, Constants.ERROR.AUTH_REQUIRED)
+                Session.save(session)
+                return false, Constants.ERROR.AUTH_REQUIRED
+            end
+            if user_id then
+                if csrf then http.csrf_token = csrf end
+                http.user_id = user_id
+                Session.absorb(session, http)
+                Session.mark_valid(session)
+                Session.save(session)
+                return true
+            end
+            last_err = last_err or Constants.ERROR.INVALID_RESPONSE
+        end
     end
-    if resp.error == Constants.ERROR.AUTH_REQUIRED then
-        Session.mark_expired(session, Constants.ERROR.AUTH_REQUIRED)
-        Session.save(session)
-        return false, Constants.ERROR.AUTH_REQUIRED
-    end
-    if resp.error then
-        -- Network/server error: do NOT discard the session.
-        return false, resp.error
-    end
-
-    local csrf = parse_csrf(resp.body)
-    if csrf then http.csrf_token = csrf end
-    local user_id = parse_user_id(resp.body)
-    if user_id then http.user_id = user_id end
-    Session.absorb(session, http)
-    Session.mark_valid(session)
-    Session.save(session)
-    return true
+    return false, last_err or Constants.ERROR.INVALID_RESPONSE
 end
 
 function Manager.refresh_session(opts)

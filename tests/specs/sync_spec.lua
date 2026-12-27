@@ -152,6 +152,33 @@ describe("sync.engine.sync", function()
         assert_equal("identify", results[1].action.type)
         assert_false(results[1].ok)
     end)
+
+    it("forwards page tracking inputs to the decision engine", function()
+        Storage.reset()
+        local seen = {}
+        local provider = {
+            get_capabilities = function()
+                return { shelves = true, progress = true }
+            end,
+            set_shelf = function() return true end,
+            update_progress = function(_, _, value, unit)
+                seen.value, seen.unit = value, unit
+                return true, value
+            end,
+        }
+        Engine.sync({
+            provider = provider,
+            identity = { goodreads_id = "42" },
+            state = {},
+            percent = 50,
+            page_value = 123,
+            sync_unit = "pages",
+            settings = {},
+            capabilities = provider.get_capabilities(),
+        })
+        assert_equal(123, seen.value)
+        assert_equal("pages", seen.unit)
+    end)
 end)
 
 describe("sync.progress.shouldSync", function()

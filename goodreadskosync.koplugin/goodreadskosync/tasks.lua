@@ -9,6 +9,7 @@ can't be dismissed by a tap. Both serialize results across the fork boundary.
 --]]
 
 local Logging = require("goodreadskosync.logging")
+local Storage = require("goodreadskosync.storage")
 local UIManager = require("ui/uimanager")
 
 local Tasks = {}
@@ -30,10 +31,17 @@ function Tasks.run(text, task)
     end
     local ok, Trapper = pcall(require, "ui/trapper")
     if ok and Trapper and type(Trapper.dismissableRunInSubprocess) == "function" then
-        local completed, a, b, c = Trapper:dismissableRunInSubprocess(task, text)
+        -- Disk stores are cached per process. Start from disk in the child and
+        -- drop the parent's cache afterwards, or parent and child disagree.
+        local completed, a, b, c = Trapper:dismissableRunInSubprocess(function()
+            Storage.clearCache()
+            return task()
+        end, text)
+        Storage.clearCache()
         return completed, a, b, c
     end
     local ok2, a, b, c = pcall(task)
+    Storage.clearCache()
     if not ok2 then
         Logging.warn("background task failed")
         return true, nil
@@ -49,6 +57,7 @@ function Tasks.runSilent(task)
     if not (ok_ffi and ffiutil and ffiutil.runInSubProcess
         and ok_buf and buffer and _coroutine) then
         local ran, a, b, c = pcall(task)
+        Storage.clearCache()
         if not ran then
             Logging.warn("background task failed")
             return true, nil
@@ -57,6 +66,9 @@ function Tasks.runSilent(task)
     end
 
     local pid, parent_read_fd = ffiutil.runInSubProcess(function(_, child_write_fd)
+        -- Disk stores are cached per process. Start from disk in the child and
+        -- drop the parent's cache afterwards, or parent and child disagree.
+        Storage.clearCache()
         -- selene: allow(incorrect_standard_library_use)
         local results = table.pack(task())
         local ok, str = pcall(buffer.encode, results)
@@ -64,6 +76,7 @@ function Tasks.runSilent(task)
     end, true)
     if not pid then
         local ran, a, b, c = pcall(task)
+        Storage.clearCache()
         if not ran then return true, nil end
         return true, a, b, c
     end
@@ -97,6 +110,9 @@ function Tasks.runSilent(task)
             break
         end
     end
+    -- The child wrote directly to the store files; drop the parent's cached
+    -- copies so the next read (state, queue, session, mappings) sees them.
+    Storage.clearCache()
     if ret_values then
         return completed, unpack(ret_values, 1, ret_values.n)
     end

@@ -8,7 +8,7 @@ the resolver and sync engine remain usable from unit tests without KOReader.
 --]]
 
 local Constants = {
-    VERSION = "2.0.6",
+    VERSION = "2.0.7",
 
     -- Update channel. "stable" follows published (non-prerelease) releases;
     -- "dev" follows dev-branch releases (incl. prereleases). The release
@@ -17,10 +17,6 @@ local Constants = {
 
     -- Storage schema version. Bump only alongside a migration function.
     SCHEMA_VERSION = 1,
-
-    -- How long a fetched CSRF token is reused (seconds). Goodreads rotates it;
-    -- refreshing within a sync run keeps writes fast without going stale.
-    CSRF_TTL = 120,
 
     -- Provider identifiers. The value is also the module basename under
     -- goodreadskosync.koplugin/providers/.

@@ -394,43 +394,64 @@ end
 
 function AmazonWeb:_finalize(ctx)
     local http = ctx.http
-    -- Validate against a normally-served page that, when signed in, contains
-    -- the user id and a CSRF token.
-    local resp = http:get(http.base_url .. "/review/list", { follow = true, detect_auth = false })
-    local looks_signin = require("goodreadskosync.goodreads.http")._looks_like_sign_in(resp.url, resp.body)
-    local body = resp.body or ""
-    local user_id = body:match("/user/show/(%d+)")
-    local csrf = body:match(
-        '<meta%s+[^>]-name=["\']csrf%-token["\']%s+[^>]-content=["\']([^"\']+)["\']')
-    Logging.trace("login/finalize: status=", tostring(resp.status),
-        "url=", tostring(resp.url), "bytes=", tostring(resp.body and #resp.body),
-        "error=", tostring(resp.error),
-        "user_id=", tostring(user_id),
-        "csrf=", tostring(csrf ~= nil),
-        "looks_like_signin=", tostring(looks_signin))
+    local Http = require("goodreadskosync.goodreads.http")
+    local last_err
+    -- Validate against a page that, when signed in, contains the user id and a
+    -- CSRF token. /review/list is direct, but it can be WAF-challenged (202);
+    -- the classic homepage carries the same markers, so fall back to it.
+    for _, path in ipairs({ "/review/list", "/" }) do
+        local resp = http:get(http.base_url .. path, { follow = true, detect_auth = false })
+        local body = resp.body or ""
+        local looks_signin = Http._looks_like_sign_in(resp.url, body)
+            or body:find("/user/sign_in", 1, true) ~= nil
+            or body:find("/ap/signin", 1, true) ~= nil
+        local user_id = body:match("/user/show/(%d+)")
+        local csrf = body:match(
+            '<meta%s+[^>]-name=["\']csrf%-token["\']%s+[^>]-content=["\']([^"\']+)["\']')
+            or body:match(
+                '<meta%s+[^>]-content=["\']([^"\']+)["\']%s+[^>]-name=["\']csrf%-token["\']')
+        Logging.trace("login/finalize: path=", path,
+            " status=", tostring(resp.status),
+            "url=", tostring(resp.url), "bytes=", tostring(resp.body and #resp.body),
+            "error=", tostring(resp.error),
+            "user_id=", tostring(user_id),
+            "csrf=", tostring(csrf ~= nil),
+            "looks_like_signin=", tostring(looks_signin))
 
-    if resp.error == Constants.ERROR.SIGNIN_BLOCKED then
-        return { ok = false, error = Constants.ERROR.SIGNIN_BLOCKED, stage = "blocked" }
+        if resp.error == Constants.ERROR.SIGNIN_BLOCKED then
+            last_err = Constants.ERROR.SIGNIN_BLOCKED
+        elseif resp.error then
+            if resp.error == Constants.ERROR.NETWORK_ERROR
+                or resp.error == Constants.ERROR.SERVER_ERROR then
+                return { ok = false, error = resp.error, stage = "finalize" }
+            end
+            last_err = resp.error
+        elseif user_id and not looks_signin then
+            if csrf then
+                http.csrf_token = csrf
+                http.csrf_at = os.time()
+            end
+            http.user_id = user_id
+            local session = Session.new()
+            Session.absorb(session, http)
+            Session.mark_valid(session)
+            return {
+                ok = true,
+                session = session,
+                account = { id = http.user_id, username = http.user_id },
+            }
+        elseif path == "/review/list" or looks_signin then
+            -- Only trust a page that clearly belongs to a signed-in account.
+            return { ok = false, error = Constants.ERROR.INVALID_CREDENTIALS, stage = "finalize" }
+        else
+            last_err = Constants.ERROR.INVALID_RESPONSE
+        end
     end
-    if resp.error then
-        return { ok = false, error = resp.error, stage = "finalize" }
-    end
-
-    -- Only trust a page that clearly belongs to a signed-in account.
-    if not user_id or looks_signin then
-        return { ok = false, error = Constants.ERROR.INVALID_CREDENTIALS, stage = "finalize" }
-    end
-
-    http.csrf_token = csrf
-    http.user_id = user_id
-
-    local session = Session.new()
-    Session.absorb(session, http)
-    Session.mark_valid(session)
+    local err = last_err or Constants.ERROR.INVALID_RESPONSE
     return {
-        ok = true,
-        session = session,
-        account = { id = http.user_id, username = http.user_id },
+        ok = false,
+        error = err,
+        stage = err == Constants.ERROR.SIGNIN_BLOCKED and "blocked" or "finalize",
     }
 end
 

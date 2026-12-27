@@ -38,6 +38,14 @@ function Session.load()
         session.cookies = CryptoUtil.unprotect(session.cookies, true)
         session.cookies_encrypted = nil
     end
+    -- Older builds marked a WAF-challenged page as "blocked" even though the
+    -- stored cookies were still valid. Retry such sessions; a real expiry is
+    -- caught and marked expired on the next request.
+    if session.state == "blocked" and type(session.cookies) == "string"
+        and session.cookies ~= "" then
+        session.state = "unknown"
+        session.last_error = nil
+    end
     return session
 end
 

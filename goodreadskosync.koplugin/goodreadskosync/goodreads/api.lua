@@ -32,6 +32,26 @@ local SHELF_FROM_SLUG = {
     ["did-not-finish"] = Constants.SHELF.DID_NOT_FINISH,
 }
 
+-- Pages that carry the Rails CSRF meta tag. Goodreads challenges different
+-- paths over time (202 / x-amzn-waf-action), so try more than one instead of
+-- tying every write to a single page. The sign-in page is the last resort: it
+-- stays reachable when most other pages are challenged.
+local CSRF_PAGES = { "/", "/review/list", "/user/sign_in" }
+
+local function parse_csrf(html)
+    if type(html) ~= "string" then return nil end
+    return html:match('<meta%s+[^>]-name=["\']csrf%-token["\']%s+[^>]-content=["\']([^"\']+)["\']')
+        or html:match('<meta%s+[^>]-content=["\']([^"\']+)["\']%s+[^>]-name=["\']csrf%-token["\']')
+end
+
+-- A classic page served to a signed-out visitor still carries a CSRF token,
+-- but it links to sign-in instead of the viewer's profile.
+local function looks_signed_out(body)
+    if type(body) ~= "string" then return false end
+    return body:find("/user/sign_in", 1, true) ~= nil
+        or body:find("/ap/signin", 1, true) ~= nil
+end
+
 function Api:new(http)
     return setmetatable({
         http = http,
@@ -56,28 +76,51 @@ local function normalize_auto_complete(self, item)
 end
 
 -- A CSRF token is required for every write, and Goodreads rotates it: a token
--- cached from login becomes stale and writes then fail with 404 "Page not
--- found". Reuse a freshly fetched token for a short window (so a sync run does
--- one fetch), but refresh it once it is older than CSRF_TTL.
--- (/review/list is server-rendered and not WAF-challenged, unlike "/".)
+-- cached from login (or an earlier write) can go stale and writes then fail
+-- with 404 "Page not found". Fetch a fresh token before every write.
+-- Goodreads now WAF-challenges some HTML pages (HTTP 202), and which page is
+-- challenged changes; try the classic homepage first, then /review/list.
 function Api:ensure_csrf()
     local now = os.time()
-    local ttl = Constants.CSRF_TTL or 120
-    if self.http.csrf_token and self.http.csrf_token ~= ""
-        and self.http.csrf_at and (now - self.http.csrf_at) < ttl then
-        return self.http.csrf_token
+    local Http = require("goodreadskosync.goodreads.http")
+    local last_err
+    for _, path in ipairs(CSRF_PAGES) do
+        local resp = self.http:get(self.base_url .. path, {
+            follow = true,
+            detect_auth = false,
+        })
+        if resp.error then
+            last_err = resp.error
+            -- A network/server failure will repeat on every path; stop here.
+            if resp.error ~= Constants.ERROR.SIGNIN_BLOCKED
+                and resp.error ~= Constants.ERROR.INVALID_RESPONSE then
+                break
+            end
+        else
+            local body = resp.body or ""
+            local csrf = parse_csrf(body)
+            local user_id = body:match("/user/show/(%d+)")
+            -- An anonymous classic page carries a token too, but no user id:
+            -- report the expired session instead of letting the write fail 404.
+            -- The sign-in page never carries a profile link, so its token is
+            -- accepted here and the write itself reports an expired session.
+            if csrf and not user_id and path ~= "/user/sign_in"
+                and (path == "/review/list"
+                    or looks_signed_out(body)
+                    or Http._looks_like_sign_in(resp.url, body)) then
+                return nil, Constants.ERROR.AUTH_REQUIRED
+            end
+            if csrf then
+                self.http.csrf_token = csrf
+                self.http.csrf_at = now
+                if user_id then self.http.user_id = user_id end
+                Logging.diag("csrf: refreshed path=", path)
+                return csrf
+            end
+            last_err = Constants.ERROR.INVALID_RESPONSE
+        end
     end
-    local resp = self.http:get(self.base_url .. "/review/list", { follow = true, detect_auth = true })
-    if resp.error then return nil, resp.error end
-    local csrf = resp.body and resp.body:match(
-        '<meta%s+[^>]-name=["\']csrf%-token["\']%s+[^>]-content=["\']([^"\']+)["\']')
-    if not csrf then return nil, Constants.ERROR.INVALID_RESPONSE end
-    self.http.csrf_token = csrf
-    self.http.csrf_at = now
-    local user_id = resp.body:match("/user/show/(%d+)")
-    if user_id then self.http.user_id = user_id end
-    Logging.diag("csrf: refreshed")
-    return csrf
+    return nil, last_err or Constants.ERROR.INVALID_RESPONSE
 end
 
 function Api:get_account()

@@ -51,6 +51,30 @@ describe("storage", function()
         assert_false(store:has("nope"))
     end)
 
+    it("drops the cache after a background task wrote to disk", function()
+        Storage.setBaseDir("./tests/.tmp/storage")
+        Storage.reset()
+        local store = Storage.open("settings")
+        store:set("value", "parent")
+        store:flush()
+        assert_equal("parent", Storage.open("settings"):get("value"))
+
+        -- Simulate a forked child writing the store file after the parent
+        -- cached its copy.
+        local file = io.open("./tests/.tmp/storage/settings.lua", "w")
+        file:write('return { value = "child" }\n')
+        file:close()
+
+        package.preload["ui/uimanager"] = function()
+            return { scheduleIn = function() end }
+        end
+        local Tasks = require("goodreadskosync.tasks")
+        local completed, ran = Tasks.runSilent(function() return true end)
+        assert_true(completed)
+        assert_true(ran)
+        assert_equal("child", Storage.open("settings"):get("value"))
+    end)
+
     it("deletes keys", function()
         Storage.setBaseDir("./tests/.tmp/storage")
         local store = Storage.open("deleteme")

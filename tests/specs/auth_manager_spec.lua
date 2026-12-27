@@ -67,6 +67,34 @@ describe("auth.manager session", function()
         assert_equal("valid", Session.load().state)
     end)
 
+    it("falls back to the homepage when /review/list is WAF-challenged", function()
+        Storage.reset()
+        valid_session()
+        local transport = FakeHttp.scripted({
+            { status = 202 },
+            { status = 200, body = HOME },
+        })
+        local ok = Manager.validate_session({ transport = transport })
+        assert_true(ok)
+        local session = Session.load()
+        assert_equal("999", session.user_id)
+        assert_equal("CSRF", session.csrf_token)
+        assert_equal("valid", session.state)
+    end)
+
+    it("does not discard a valid session when both check pages are challenged", function()
+        Storage.reset()
+        valid_session()
+        local transport = FakeHttp.scripted({
+            { status = 202 },
+            { status = 202 },
+        })
+        local ok, err = Manager.validate_session({ transport = transport })
+        assert_false(ok)
+        assert_equal(Constants.ERROR.SIGNIN_BLOCKED, err)
+        assert_equal("valid", Session.load().state)
+    end)
+
     it("logs out and clears the session", function()
         Storage.reset()
         valid_session()

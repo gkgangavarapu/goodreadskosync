@@ -214,8 +214,9 @@ end
 -- Opened stores are cached per path. Every `open()` used to read and parse the
 -- file again, and the hot paths - sync state on each progress tick, mappings on
 -- each page turn, the queue while draining - opened theirs constantly, which is
--- pure filesystem work on a slow device. `clearCache()` is for tests that need
--- the next open to come from disk (nothing else changes these files behind us).
+-- pure filesystem work on a slow device. `clearCache()` is used at background
+-- task (subprocess) boundaries, where the child writes these files for the
+-- parent, and by tests that need the next open to come from disk.
 local open_cache = {}
 
 function Storage.clearCache()

@@ -180,10 +180,61 @@ describe("goodreads.api", function()
     it("writes a shelf with the CSRF token", function()
         local client, _, calls = client_with({ { status = 200, body = CSRF_PAGE }, { status = 200 } })
         assert_true(client:set_shelf("42", Constants.SHELF.CURRENTLY_READING))
+        assert_equal("https://www.goodreads.com/", calls[1].url)
         assert_true(calls[2].url:find("/shelf/add_to_shelf", 1, true) ~= nil)
         assert_true(calls[2].body:find("book_id=42", 1, true) ~= nil)
         assert_true(calls[2].body:find("name=currently%-reading") ~= nil)
         assert_equal("C", calls[2].headers["X-CSRF-Token"])
+    end)
+
+    it("falls back to /review/list when the homepage is WAF-challenged", function()
+        local client, _, calls = client_with({
+            { status = 202 },
+            { status = 200, body = CSRF_PAGE },
+            { status = 200 },
+        })
+        assert_true(client:set_shelf("42", Constants.SHELF.READ))
+        assert_equal("https://www.goodreads.com/", calls[1].url)
+        assert_equal("https://www.goodreads.com/review/list", calls[2].url)
+        assert_true(calls[3].url:find("/shelf/add_to_shelf", 1, true) ~= nil)
+        assert_equal("C", calls[3].headers["X-CSRF-Token"])
+    end)
+
+    it("reports an expired session instead of writing with an anonymous token", function()
+        local ANON = [[<html><head><meta name="csrf-token" content="A"></head>
+<body><a href="/user/sign_in">Sign in</a></body></html>]]
+        local client, _, calls = client_with({ { status = 200, body = ANON } })
+        local ok, err = client:set_shelf("42", Constants.SHELF.READ)
+        assert_false(ok)
+        assert_equal(Constants.ERROR.AUTH_REQUIRED, err)
+        assert_equal(1, #calls)
+    end)
+
+    it("reports a WAF block when no token page is readable", function()
+        local client, _, calls = client_with({
+            { status = 202 },
+            { status = 202 },
+            { status = 202 },
+        })
+        local ok, err = client:set_shelf("42", Constants.SHELF.READ)
+        assert_false(ok)
+        assert_equal(Constants.ERROR.SIGNIN_BLOCKED, err)
+        assert_equal(3, #calls)
+    end)
+
+    it("falls back to the sign-in page for a CSRF token", function()
+        local SIGN_IN_TOKEN = [[<html><head><meta name="csrf-token" content="S"></head>
+<body><a href="/user/sign_in">Sign in</a></body></html>]]
+        local client, _, calls = client_with({
+            { status = 202 },
+            { status = 202 },
+            { status = 200, body = SIGN_IN_TOKEN },
+            { status = 200 },
+        })
+        assert_true(client:set_shelf("42", Constants.SHELF.READ))
+        assert_equal(4, #calls)
+        assert_equal("https://www.goodreads.com/user/sign_in", calls[3].url)
+        assert_equal("S", calls[4].headers["X-CSRF-Token"])
     end)
 
     it("writes progress as a percent only", function()
@@ -191,6 +242,20 @@ describe("goodreads.api", function()
         assert_true(client:update_progress("42", 67.4))
         assert_true(calls[2].body:find("user_status%5Bpercent%5D=67", 1, true) ~= nil)
         assert_nil(calls[2].body:find("user_status%5Bpage%5D", 1, true))
+    end)
+
+    it("fetches a fresh CSRF token before each write", function()
+        local client, _, calls = client_with({
+            { status = 200, body = CSRF_PAGE },
+            { status = 200 },
+            { status = 200, body = CSRF_PAGE },
+            { status = 200 },
+        })
+        assert_true(client:set_shelf("42", Constants.SHELF.READ))
+        assert_true(client:update_progress("42", 50))
+        assert_equal(4, #calls)
+        assert_equal("https://www.goodreads.com/", calls[3].url)
+        assert_equal("C", calls[4].headers["X-CSRF-Token"])
     end)
 
     it("sets a rating via the review endpoint", function()

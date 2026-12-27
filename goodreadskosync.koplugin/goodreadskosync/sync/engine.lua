@@ -174,6 +174,8 @@ function Engine.sync(opts)
     local actions = Engine.decide({
         state = state,
         percent = opts.percent,
+        page_value = opts.page_value,
+        sync_unit = opts.sync_unit,
         status = opts.status,
         rating = opts.rating,
         capabilities = opts.capabilities,

@@ -4,6 +4,13 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.7] - 2026-12-27
+
+- **Goodreads sync works again.** Goodreads started showing a browser check on some pages, which stopped reading progress, shelf changes, and ratings from being sent. The plugin now works around that check when it can, and gives a clearer message when Goodreads blocks it.
+- **Your sync updates appear right away.** A speed-up in 2.0.6 could leave the plugin showing old data after a background sync. Fixed.
+- **Page-based tracking sends the right page.** A missed hand-off made page tracking fall back to percentages. Fixed.
+- If Goodreads asks you to sign in after updating, sign in once to refresh your session.
+
 ## [2.0.6] - 2026-10-16
 
 - **Noticeably lighter on slow devices.** The plugin re-read and re-parsed its state files on every access - book mappings on every page turn, sync state on every progress tick. Those stores are now kept in memory. On a PW3, 200 mapping lookups went from 0.98s to 0.001s, and 200 sync-state reads from 0.91s to 0.006s.
