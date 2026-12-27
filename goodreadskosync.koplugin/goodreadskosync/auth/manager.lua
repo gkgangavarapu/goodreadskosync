@@ -232,10 +232,14 @@ function Manager.login(email, password, opts)
     end
     Logging.trace("auth: login failed stage=", tostring(result.stage),
         "error=", tostring(result.error))
-    if result.needs_otp or result.needs_challenge then
+    if result.needs_otp or result.needs_new_password or result.needs_challenge then
         Manager._pending_login = result.ctx
     end
     return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
+end
+
+local function still_pending(result)
+    return result.needs_otp or result.needs_new_password or result.needs_challenge
 end
 
 function Manager.submit_otp(otp, opts)
@@ -250,7 +254,26 @@ function Manager.submit_otp(otp, opts)
         Session.save(result.session)
         return true, result.account
     end
-    if not (result.needs_otp or result.needs_challenge) then
+    if not still_pending(result) then
+        Manager._pending_login = nil
+    end
+    return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
+end
+
+function Manager.submit_new_password(password, opts)
+    if not Manager._pending_login then
+        return false, Constants.ERROR.AUTH_REQUIRED
+    end
+    local pending = Manager._pending_login
+    local Login = require("goodreadskosync.auth.login")
+    local result = Login.submit_new_password(pending, password, opts)
+    record_login_result(result)
+    if result.ok then
+        Manager._pending_login = nil
+        Session.save(result.session)
+        return true, result.account, { email = pending.email }
+    end
+    if not still_pending(result) then
         Manager._pending_login = nil
     end
     return false, result.error or Constants.ERROR.AUTH_REQUIRED, result
@@ -268,7 +291,7 @@ function Manager.submit_challenge(answer, opts)
         Session.save(result.session)
         return true, result.account
     end
-    if not (result.needs_otp or result.needs_challenge) then
+    if not still_pending(result) then
         Manager._pending_login = nil
     end
     return false, result.error or Constants.ERROR.AUTH_REQUIRED, result

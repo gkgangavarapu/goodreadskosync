@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format is based on
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.8] - 2026-12-27
+
+- **Sign in with the email One Time Password (OTP) on the device.** When Goodreads now asks for an email OTP during login, the plugin requests it automatically, shows which email address to check on screen, lets you enter the code on the device, and finishes signing in. If Goodreads also asks you to set a new password first, the plugin walks through that on the device too.
+- **OTP prompts tell you where to look.** When a verification code is sent to your email, the prompt shows the email address to check.
+
 ## [2.0.7] - 2026-12-27
 
 - **Goodreads sync works again.** Goodreads started showing a browser check on some pages, which stopped reading progress, shelf changes, and ratings from being sent. The plugin now works around that check when it can, and gives a clearer message when Goodreads blocks it.

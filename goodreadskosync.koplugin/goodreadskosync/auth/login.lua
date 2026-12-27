@@ -47,6 +47,7 @@ local function should_retry(result)
     return type(result) == "table"
         and not result.ok
         and not result.needs_otp
+        and not result.needs_new_password
         and not result.needs_challenge
         and TRANSIENT[result.error] == true
 end
@@ -105,6 +106,19 @@ function Login.submit_otp(ctx, otp, opts)
     return with_retries(function()
         local mech = mechanism(opts)
         return mech:submit_otp(ctx, otp)
+    end, opts)
+end
+
+function Login.submit_new_password(ctx, password, opts)
+    if not ctx then
+        return { ok = false, error = Constants.ERROR.AUTH_REQUIRED, stage = "new_password" }
+    end
+    if type(password) ~= "string" or password == "" then
+        return { ok = false, error = Constants.ERROR.INVALID_REQUEST, stage = "new_password" }
+    end
+    return with_retries(function()
+        local mech = mechanism(opts)
+        return mech:submit_new_password(ctx, password)
     end, opts)
 end
 

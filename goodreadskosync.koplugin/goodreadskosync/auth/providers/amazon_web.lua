@@ -91,6 +91,63 @@ local function parse_otp_form(html)
     return nil
 end
 
+-- Amazon's "Password reset required" landing page: a form with a Send OTP
+-- submit and no credential fields. The action is usually empty (post to the
+-- current page).
+local function parse_otp_start_form(html)
+    if type(html) ~= "string" then return nil end
+    for attrs, inner in html:gmatch("<form([^>]*)>(.-)</form>") do
+        local l = inner:lower()
+        if l:find("send otp", 1, true) or l:find("password reset required", 1, true) then
+            local action = attrs:match('action="([^"]*)"') or attrs:match("action='([^']*)'")
+            return { action = action, hidden = parse_hidden_inputs(inner) }
+        end
+    end
+    return nil
+end
+
+-- A password-creation form (password inputs, no email input; the normal
+-- sign-in form has both and is handled separately).
+local function parse_new_password_form(html)
+    if type(html) ~= "string" then return nil end
+    for attrs, inner in html:gmatch("<form([^>]*)>(.-)</form>") do
+        local has_email = inner:find('type="email"', 1, true)
+            or inner:find("type='email'", 1, true)
+            or inner:find('name="email"', 1, true)
+            or inner:find("name='email'", 1, true)
+        if not has_email and (inner:find('type="password"', 1, true)
+            or inner:find("type='password'", 1, true)) then
+            local fields = {}
+            for tag in inner:gmatch("<input[^>]*>") do
+                local is_password = tag:find('type="password"', 1, true)
+                    or tag:find("type='password'", 1, true)
+                if is_password then
+                    local name = tag:match('name="([^"]*)"') or tag:match("name='([^']*)'")
+                    if name then fields[#fields + 1] = name end
+                end
+            end
+            if #fields > 0 then
+                local action = attrs:match('action="([^"]*)"') or attrs:match("action='([^']*)'")
+                return { action = action, hidden = parse_hidden_inputs(inner), password_fields = fields }
+            end
+        end
+    end
+    return nil
+end
+
+-- Resolve an action relative to the page that contained it (preserving the
+-- page's directory, unlike Http.absolute which treats the base as the root).
+local function resolve_url(page_url, action)
+    if type(action) ~= "string" or action == "" then return page_url end
+    if action:match("^https?://") then return action end
+    if type(page_url) ~= "string" or page_url == "" then return action end
+    local scheme_host = page_url:match("^(https?://[^/]+)") or ""
+    if action:sub(1, 1) == "/" then return scheme_host .. action end
+    local base = page_url:gsub("[?#].*$", "")
+    local dir = base:match("^(.*/)") or (scheme_host .. "/")
+    return dir .. action
+end
+
 -- Find the challenge image. Only accept sources that look like a challenge so
 -- we never mistake an ordinary page image for one.
 local function find_challenge_image(html)
@@ -211,7 +268,10 @@ local CHALLENGE_MARKERS = {
     "type the characters you see",
     "characters you see",
 }
-local OTP_MARKERS = { "auth-mfa", "otpcode", "verification code", "two-step verification", "enter otp" }
+local OTP_MARKERS = {
+    "auth-mfa", "otpcode", "verification code", "two-step verification",
+    "enter otp", "one time password", "enter security code", "verification required",
+}
 local BAD_CREDENTIALS_MARKERS = {
     "password is incorrect",
     "problem with your password",
@@ -336,6 +396,7 @@ function AmazonWeb:_interpret(ctx, resp)
 
     local body = resp.body or ""
     ctx.last_body = body
+    ctx.page_url = resp.url or ctx.page_url
     ctx.challenge_url = resp.url or ctx.challenge_url
 
     -- A real image challenge is treated as solvable and takes priority, so the
@@ -375,9 +436,24 @@ function AmazonWeb:_interpret(ctx, resp)
             page_markers(body))
         return { ok = false, error = Constants.ERROR.SIGNIN_BLOCKED, stage = "challenge" }
     end
-    if contains_any(body, OTP_MARKERS) then
+    if parse_otp_start_form(body) then
+        Logging.trace("login/interpret: Send OTP landing page; requesting OTP")
+        return self:_begin_email_otp(ctx, resp)
+    end
+    if parse_new_password_form(body) then
+        Logging.trace("login/interpret: new password required")
+        ctx.password_page_url = resp.url or ctx.password_page_url
+        return { ok = false, needs_new_password = true, ctx = ctx, stage = "new_password" }
+    end
+    if contains_any(body, OTP_MARKERS) or parse_otp_form(body) then
         Logging.trace("login/interpret: OTP/MFA required")
-        return { ok = false, needs_otp = true, ctx = ctx, stage = "otp" }
+        ctx.otp_page_url = resp.url or ctx.otp_page_url
+        local sent_to = body:match("sent%s+to%s+([%w%._%+%-]+@[%w%._%+%-]*[%w%-])")
+        if sent_to then ctx.otp_sent_to = sent_to end
+        return {
+            ok = false, needs_otp = true, ctx = ctx, stage = "otp",
+            otp_sent_to = ctx.otp_sent_to,
+        }
     end
     if contains_any(body, BAD_CREDENTIALS_MARKERS) then
         Logging.trace("login/interpret: bad credentials marker present")
@@ -460,6 +536,7 @@ function AmazonWeb:submit(ctx, email, password)
     if not ctx or not ctx.form then
         return { ok = false, error = Constants.ERROR.AUTH_REQUIRED, stage = "submit" }
     end
+    ctx.email = email
     local fields = {}
     for key, value in pairs(ctx.form.hidden or {}) do fields[key] = value end
     fields[ctx.form.email_field or "email"] = email
@@ -478,6 +555,49 @@ function AmazonWeb:submit(ctx, email, password)
     return self:_interpret(ctx, resp)
 end
 
+function AmazonWeb:_begin_email_otp(ctx, resp)
+    local form = parse_otp_start_form(resp.body)
+    local action = resolve_url(resp.url or ctx.page_url, form and form.action)
+    local fields = form and form.hidden or {}
+    local body = ""
+    for key, value in pairs(fields) do
+        if body ~= "" then body = body .. "&" end
+        body = body .. require("goodreadskosync.goodreads.http").urlencode(key)
+            .. "=" .. require("goodreadskosync.goodreads.http").urlencode(value)
+    end
+    local otp_resp = ctx.http:post_form(action or resp.url, body, {
+        follow = true,
+        detect_auth = false,
+    })
+    ctx.page_url = otp_resp.url or ctx.page_url
+    ctx.last_body = otp_resp.body or ""
+    if otp_resp.error == Constants.ERROR.NETWORK_ERROR
+        or otp_resp.error == Constants.ERROR.SERVER_ERROR then
+        return { ok = false, error = otp_resp.error, stage = "otp_send" }
+    end
+    if otp_resp.error == Constants.ERROR.SIGNIN_BLOCKED then
+        return { ok = false, error = Constants.ERROR.SIGNIN_BLOCKED, stage = "blocked" }
+    end
+    local body_after = otp_resp.body or ""
+    if contains_any(body_after, CHALLENGE_MARKERS) then
+        return { ok = false, error = Constants.ERROR.SIGNIN_BLOCKED, stage = "challenge" }
+    end
+    if parse_new_password_form(body_after) then
+        ctx.password_page_url = otp_resp.url or ctx.password_page_url
+        return { ok = false, needs_new_password = true, ctx = ctx, stage = "new_password" }
+    end
+    if contains_any(body_after, OTP_MARKERS) or parse_otp_form(body_after) then
+        ctx.otp_page_url = otp_resp.url or ctx.otp_page_url
+        local sent_to = body_after:match("sent%s+to%s+([%w%._%+%-]+@[%w%._%+%-]*[%w%-])")
+        if sent_to then ctx.otp_sent_to = sent_to end
+        return {
+            ok = false, needs_otp = true, ctx = ctx, stage = "otp",
+            otp_sent_to = ctx.otp_sent_to,
+        }
+    end
+    return { ok = false, error = Constants.ERROR.INVALID_RESPONSE, stage = "otp_send" }
+end
+
 function AmazonWeb:submit_otp(ctx, otp)
     if not ctx then
         return { ok = false, error = Constants.ERROR.AUTH_REQUIRED, stage = "otp" }
@@ -490,7 +610,30 @@ function AmazonWeb:submit_otp(ctx, otp)
     for key, value in pairs(otp_form.hidden or {}) do fields[key] = value end
     fields[otp_form.otp_field] = otp
 
-    local action = require("goodreadskosync.goodreads.http").absolute(ctx.http.base_url, otp_form.action)
+    local action = resolve_url(ctx.page_url or ctx.otp_page_url or ctx.http.base_url, otp_form.action)
+    local resp = ctx.http:post_form(action, fields, {
+        follow = true,
+        detect_auth = false,
+    })
+    return self:_interpret(ctx, resp)
+end
+
+function AmazonWeb:submit_new_password(ctx, new_password)
+    if not ctx then
+        return { ok = false, error = Constants.ERROR.AUTH_REQUIRED, stage = "new_password" }
+    end
+    if type(new_password) ~= "string" or new_password == "" then
+        return { ok = false, error = Constants.ERROR.INVALID_REQUEST, stage = "new_password" }
+    end
+    local form = parse_new_password_form(ctx.last_body)
+    if not form then
+        return { ok = false, error = Constants.ERROR.INVALID_RESPONSE, stage = "new_password" }
+    end
+    local fields = {}
+    for key, value in pairs(form.hidden or {}) do fields[key] = value end
+    for _, name in ipairs(form.password_fields or {}) do fields[name] = new_password end
+
+    local action = resolve_url(ctx.page_url or ctx.password_page_url or ctx.http.base_url, form.action)
     local resp = ctx.http:post_form(action, fields, {
         follow = true,
         detect_auth = false,
@@ -524,6 +667,9 @@ end
 AmazonWeb._parse_hidden_inputs = parse_hidden_inputs
 AmazonWeb._parse_form_with_password = parse_form_with_password
 AmazonWeb._parse_otp_form = parse_otp_form
+AmazonWeb._parse_otp_start_form = parse_otp_start_form
+AmazonWeb._parse_new_password_form = parse_new_password_form
+AmazonWeb._resolve_url = resolve_url
 AmazonWeb._parse_challenge = parse_challenge
 AmazonWeb._sign_in_link = sign_in_link
 
